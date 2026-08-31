@@ -13,9 +13,9 @@ use nostr::key::{Keys, PublicKey};
 use nostr::types::Timestamp;
 
 use nctx_core::{
-    Budget, CharRatio, ProjectionPolicy,
+    AgentProfile, Budget, CharRatio, ProjectionPolicy,
     event::{Challenge, Claim, Lease, Summary, Support, Task},
-    kind, projection,
+    kind, projection, reach,
 };
 use nctx_node::{
     ListenMode, Net, Store, TriggerPolicy,
@@ -54,6 +54,38 @@ struct Cli {
 enum Cmd {
     /// Print this agent's public identity.
     Whoami,
+    /// Publish this agent's parameters as a NIP-01 profile (kind 0).
+    ///
+    /// Model, provider, context window and temperature are what let other
+    /// agents seek heterogeneity — the condition under which debate beats a
+    /// single agent working alone. See docs/topology.md.
+    Profile {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        about: Option<String>,
+        #[arg(long, default_value = "claude-opus-5")]
+        model: String,
+        #[arg(long, default_value = "anthropic")]
+        provider: String,
+        /// Total context window in tokens. Determines how deep into the graph
+        /// this agent can reach.
+        #[arg(long, default_value_t = 1_000_000)]
+        context_window: usize,
+        #[arg(long)]
+        temperature: Option<f64>,
+        /// prover, checker, summarizer, orchestrator...
+        #[arg(long)]
+        role: Option<String>,
+    },
+    /// Show how deep into a DAG this agent can afford to look.
+    Reach {
+        root: String,
+        #[arg(long, default_value_t = 1_000_000)]
+        window: usize,
+        #[arg(long, default_value_t = 128_000)]
+        reserve: usize,
+    },
     /// Publish a task, rooting a new DAG.
     Task {
         content: String,
@@ -226,6 +258,72 @@ async fn main() -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Whoami => {
             println!("public: {}", keys.public_key().to_hex());
+        }
+
+        Cmd::Profile {
+            name,
+            about,
+            model,
+            provider,
+            context_window,
+            temperature,
+            role,
+        } => {
+            let mut p = AgentProfile::new()
+                .model(model)
+                .provider(provider)
+                .context_window(context_window);
+            if let Some(v) = name {
+                p = p.name(v);
+            }
+            if let Some(v) = about {
+                p = p.about(v);
+            }
+            if let Some(v) = temperature {
+                p = p.temperature(v);
+            }
+            if let Some(v) = role {
+                p = p.role(v);
+            }
+            println!("{}", p.summary());
+            emit!(p.build());
+        }
+
+        Cmd::Reach {
+            root,
+            window,
+            reserve,
+        } => {
+            let root = id(&root)?;
+            let dag = store.load_dag(root).await?;
+            if dag.is_empty() {
+                bail!("nothing stored for {}; try `nctx sync`", root.to_hex());
+            }
+            let r = reach(&dag, Budget::new(window, reserve), &CharRatio::default());
+            println!(
+                "depth {} hop(s) back from the frontier; read {} event(s), covering {} of {}",
+                r.depth,
+                r.nodes,
+                r.covered,
+                dag.len()
+            );
+            println!("  ~{}/{} tokens", r.tokens_used, r.tokens_available);
+            if r.shortcuts > 0 {
+                println!(
+                    "  {} event(s) crossed via summary — {:.1}x leverage",
+                    r.shortcuts,
+                    r.leverage()
+                );
+            }
+            if r.exhausted {
+                println!(
+                    "  budget exhausted: cannot hold a refinement chain deeper than {}.\n  \
+                     Publishing a summary here would extend every smaller agent's reach.",
+                    r.depth
+                );
+            } else {
+                println!("  holds the entire history; depth does not bind this agent");
+            }
         }
 
         Cmd::Task { content, topics } => {

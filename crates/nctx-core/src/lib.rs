@@ -10,15 +10,18 @@ pub mod dag;
 pub mod error;
 pub mod event;
 pub mod kind;
+pub mod profile;
 pub mod projection;
+pub mod reach;
 
 pub use dag::{ContextDag, Edge, EdgeKind, NodeRef};
 pub use error::{Error, Result};
 pub use event::{Challenge, Claim, Lease, Node, Summary, Support, Task};
 pub use kind::{
-    KIND_AGENT_MANIFEST, KIND_CHALLENGE, KIND_CLAIM, KIND_LEASE, KIND_SUMMARY, KIND_SUPPORT,
-    KIND_TASK, is_context_kind,
+    KIND_CHALLENGE, KIND_CLAIM, KIND_LEASE, KIND_SUMMARY, KIND_SUPPORT, KIND_TASK, is_context_kind,
 };
+pub use profile::AgentProfile;
 pub use projection::{
     Budget, CharRatio, Projection, ProjectionPolicy, Rendered, Segment, TokenEstimator, Weights,
 };
+pub use reach::{Reach, reach};

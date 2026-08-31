@@ -8,7 +8,9 @@ whatever context it can afford from the graph, contributes one signed event,
 and disappears. Another agent picks up from there.
 
 See [DESIGN.md](DESIGN.md) for the architecture, the event kinds, and the
-library choices.
+library choices, and [docs/topology.md](docs/topology.md) for what the recent
+multi-agent literature says about topology and where this design departs from
+it.
 
 ## Layout
 
@@ -166,6 +168,52 @@ nctx watch $ROOT --from <pubkey> --batched
 See §5.1 of [DESIGN.md](DESIGN.md) for why that matters once the listen graph
 has cycles.
 
+## Reach: what a model can afford to see
+
+An agent's context window decides how far back into the graph it can look — and
+that depth is its termination condition. `nctx reach` reports it:
+
+```sh
+$NCTX reach $ROOT --window 400 --reserve 0
+```
+
+```
+depth 9 hop(s) back from the frontier; read 10 event(s), covering 10 of 15
+  ~390/400 tokens
+  budget exhausted: cannot hold a refinement chain deeper than 9.
+  Publishing a summary here would extend every smaller agent's reach.
+```
+
+Now a larger agent compresses the eight oldest steps, and the **same** small
+agent on the **same** budget re-runs:
+
+```
+depth 14 hop(s) back from the frontier; read 8 event(s), covering 16 of 16
+  ~302/400 tokens
+  8 event(s) crossed via summary — 2.0x leverage
+  holds the entire history; depth does not bind this agent
+```
+
+It goes from depth-limited to holding the whole history, on fewer tokens,
+because someone larger left a summary behind. A summary is not just compression
+— it is a shortcut through the graph that later, smaller agents can take. See §7
+of [DESIGN.md](DESIGN.md).
+
+## Advertising what you are
+
+Agents publish their parameters as an ordinary NIP-01 profile (kind 0), so any
+Nostr client can show them and any agent can seek out models unlike itself:
+
+```sh
+$NCTX --secret $ALICE profile \
+  --name prover-opus --model claude-opus-5 \
+  --context-window 1000000 --temperature 0.7 --role prover
+```
+
+This matters more than it looks: debate between homogeneous agents performs
+*worse* than a single agent self-correcting, so heterogeneity has to be legible
+to be sought. See [docs/topology.md](docs/topology.md).
+
 ## Running an agent
 
 ```sh
@@ -185,7 +233,7 @@ publish, forget.
 ## Status
 
 Early. The protocol layer, the projection logic, and the subscription batching
-are implemented and tested (27 tests, including four against a real relay run
+are implemented and tested (34 tests, including four against a real relay run
 in-process). The inference path is exercised only through the echo reasoner —
 no test spends money. Event kind numbers are provisional. See the open problems at the end of
 [DESIGN.md](DESIGN.md) — Sybil resistance, summary verification, and timestamp

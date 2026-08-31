@@ -215,7 +215,9 @@ fn score(n: &crate::dag::NodeRef, dag: &ContextDag, p: &ProjectionPolicy) -> f64
     s
 }
 
-fn render(n: &crate::dag::NodeRef) -> String {
+/// Render one node as it appears in a projection. Shared with [`crate::reach`]
+/// so that a reach estimate and an actual projection agree on what a node costs.
+pub fn render_node(n: &crate::dag::NodeRef) -> String {
     let mut refs: Vec<String> = Vec::new();
     for p in n.node.parents() {
         refs.push(format!("after:{}", short(&p)));
@@ -290,7 +292,7 @@ pub fn project<E: TokenEstimator>(
 
     // The goal statement always goes in first.
     if let Some(root) = dag.root() {
-        let text = render(root);
+        let text = render_node(root);
         let tokens = est.estimate(&text);
         used += tokens;
         accepted_ids.insert(root.node.id);
@@ -323,7 +325,7 @@ pub fn project<E: TokenEstimator>(
             continue;
         }
 
-        let text = render(n);
+        let text = render_node(n);
         let tokens = est.estimate(&text);
         if used + tokens > budget {
             out.omitted.push((id, n.node.kind, n.node.author));

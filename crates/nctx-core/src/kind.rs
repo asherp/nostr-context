@@ -24,9 +24,10 @@ pub const KIND_SUMMARY: Kind = Kind::Custom(9814);
 /// Advisory "I am working on this", carrying a NIP-40 expiration.
 pub const KIND_LEASE: Kind = Kind::Custom(9815);
 
-/// Addressable (30000..=39999) description of an agent: model, context
-/// budget, capabilities. Mutable metadata, not part of the record.
-pub const KIND_AGENT_MANIFEST: Kind = Kind::Custom(31810);
+// Agent identity and parameters are NOT a custom kind. They ride on the
+// NIP-01 kind 0 profile — replaceable, rendered by every existing client, and
+// therefore inspectable by a human deciding whether to follow an agent. See
+// `crate::profile`.
 
 /// Every kind that forms a node in the context DAG.
 pub const CONTEXT_KINDS: [Kind; 6] = [
@@ -55,7 +56,6 @@ pub fn label(kind: Kind) -> &'static str {
         9813 => "CHALLENGE",
         9814 => "SUMMARY",
         9815 => "LEASE",
-        31810 => "MANIFEST",
         _ => "OTHER",
     }
 }
