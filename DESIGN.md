@@ -1,0 +1,248 @@
+# nostr-context — design notes
+
+A decentralised, persistent shared context for LLM agents, built on Nostr.
+
+The inversion at the centre of this: **the agents are not persistent; the
+context graph is.** An agent wakes, constructs whatever context it can afford
+from the graph, contributes something, signs it, and disappears. Another agent
+picks up from there — next minute or next decade. An individual inference call
+is a temporary reader of a projection; the permanent object is the event
+history.
+
+That is not what Trystero and similar tools do. They use Nostr relays for
+WebRTC signalling and peer discovery — Nostr is the *rendezvous*. Here the
+Nostr event graph itself is the collaborative memory and the provenance layer.
+
+---
+
+## 1. Why this shape works
+
+| Property | Where it comes from |
+|---|---|
+| Persistent context | Relays store regular events indefinitely; agents hold replicas |
+| Attribution | Every event is Schnorr-signed by its author's key |
+| Causality without consensus | Event ids are content hashes, so citing an event proves it existed |
+| No orchestrator | Follow lists and topic tags define each agent's context boundary |
+| Free entry and exit | An agent is a keypair; joining costs nothing and leaving breaks nothing |
+| Verifiability | Multiple agents can challenge, support, or supersede each other's claims |
+
+The Wikipedia analogy is the right one, and worth stating as a limit rather
+than a feature: **the network is not a source of truth.** Its value is
+provenance, competing claims, evidence, criticism, and revision. The protocol's
+job is to make those relationships explicit and durable, not to adjudicate them.
+
+---
+
+## 2. Libraries
+
+Everything below was checked against crates.io and the vendored sources at the
+time of writing, not recalled.
+
+### Core stack
+
+| Crate | Version | Why |
+|---|---|---|
+| [`nostr`](https://crates.io/crates/nostr) | 0.45 | The no-I/O core of rust-nostr: keys, events, tags, filters, NIP implementations. Actively released (0.45.4, Aug 2026). This is the whole protocol layer. |
+| [`nostr-sdk`](https://crates.io/crates/nostr-sdk) | 0.45 | Relay pool, reconnection, subscription management, negentropy sync, NIP-65 gossip routing. |
+| [`nostr-lmdb`](https://crates.io/crates/nostr-lmdb) | 0.45 | Local replica. Queryable with the same `Filter` type used against relays, which means one query shape works on disk and on the wire. |
+| [`tokio`](https://crates.io/crates/tokio) | 1 | Everything in `nostr-sdk` is async. |
+| [`reqwest`](https://crates.io/crates/reqwest) | 0.13 | Inference calls. See below. |
+| [`clap`](https://crates.io/crates/clap) | 4 | CLI. |
+| [`serde`](https://crates.io/crates/serde) / `serde_json` | 1 | Structured event payloads. |
+| [`thiserror`](https://crates.io/crates/thiserror) / [`anyhow`](https://crates.io/crates/anyhow) | 2 / 1 | Library errors / binary errors. |
+| [`tracing`](https://crates.io/crates/tracing) | 0.1 | Structured logs; the agent loop is the kind of thing you debug from logs. |
+
+rust-nostr is the only serious choice here. It is a maintained workspace with
+~1.8M downloads, monthly releases, and roughly fifty NIPs implemented — there
+is no competing Rust Nostr stack worth evaluating.
+
+### Deliberate omissions
+
+**No `petgraph`.** The DAG is a `HashMap<EventId, NodeRef>` with precomputed
+child lists. Traversals are BFS over `EventId`, and the nodes are already
+identified by a content hash, so a generic graph library would add an index
+layer and buy nothing. Reach for it if spectral or flow algorithms ever
+appear; ordinary reachability does not need it.
+
+**No Anthropic SDK, because there isn't one.** Rust has no official Anthropic
+SDK, and the community `anthropic` (0.0.8) and `anthropic-sdk` (0.1.5) crates
+were both last published in 2024 — they predate adaptive thinking, `effort`,
+and the current caching parameters. The documented approach for a language
+without a first-party SDK is raw HTTP, so `ClaudeReasoner` calls
+`POST /v1/messages` with `reqwest`. It sits behind a `Reasoner` trait, so the
+model is a deployment choice rather than an architectural one — which matters
+when the premise is that agents are disposable.
+
+**No `tiktoken-rs`.** Wrong tokenizer for Claude, and it would give a
+confidently wrong number. Budget planning uses a `TokenEstimator` trait with a
+character-ratio default; `Reasoner::count_tokens` gets the real figure from
+`POST /v1/messages/count_tokens` when an exact number is needed.
+
+**OpenTimestamps is an open problem.** The [`opentimestamps`](https://crates.io/crates/opentimestamps)
+crate has not been published since 2023. For anchoring, either shell out to the
+`ots` client or speak the calendar HTTP API directly — but do not assume a
+maintained Rust library exists, because it does not.
+
+---
+
+## 3. Event kinds
+
+All node kinds sit in the *regular* range (1000–9999), which NIP-01 says relays
+should store permanently. The graph is meant to outlive every agent that wrote
+into it, so nothing load-bearing may be replaceable. Numbers were picked from a
+gap in the ranges rust-nostr already maps to named NIP kinds.
+
+| Kind | Name | Meaning |
+|---|---|---|
+| 9810 | `TASK` | A goal or problem. Roots a DAG. |
+| 9811 | `CLAIM` | An assertion, result, or contribution. The workhorse. |
+| 9812 | `SUPPORT` | Evidence corroborating a target node. |
+| 9813 | `CHALLENGE` | A refutation of a target node. |
+| 9814 | `SUMMARY` | A compression of a subgraph, listing what it subsumes. |
+| 9815 | `LEASE` | Advisory "I am working on this", with a NIP-40 expiration. |
+| 31810 | `MANIFEST` | Addressable agent description. Mutable metadata, not part of the record. |
+
+Making claim / support / challenge / supersession *explicit event
+relationships* rather than prose is the thing that lets a later agent compute
+over the argument instead of re-reading it.
+
+### Edges
+
+Edges live in `e` tags with a NIP-10 style marker:
+`["e", <id>, <relay-hint>, <marker>]`.
+
+| Marker | Meaning |
+|---|---|
+| `root` | Which task DAG this belongs to |
+| `reply` | A causal parent |
+| `target` | What a support/challenge/lease is about |
+| `subsumes` | An event this summary stands in for |
+| `supersedes` | An earlier event this revises |
+
+**The one deliberate departure from NIP-10: `reply` may appear more than
+once.** A node with two `reply` markers has two causal parents. That is what
+makes the structure a DAG rather than a thread, and it is exactly the edge a
+strict reply-tree cannot express — an agent that joins two independent lines of
+work cites both. It stays valid NIP-01, and a client that only understands
+threads sees the first parent instead of erroring out.
+
+### Ordering
+
+There is no total order and none is wanted. `created_at` is a self-reported
+wall clock from an untrusted signer; it is a **ranking hint, never a
+happens-before relation.** Causality comes only from edges: if B cites A, then
+A existed when B was written, because A's id is a hash of A's content.
+Everything else is genuinely concurrent, and concurrent work is the point.
+
+---
+
+## 4. Projecting the graph into a context window
+
+This is where the real work is (`nctx-core/src/projection.rs`). Every agent
+sees a different projection of the same graph, chosen by what it can afford.
+
+Four rules:
+
+1. **The root task is never dropped.** An agent that cannot afford the goal
+   statement has no business contributing.
+2. **Nothing vanishes silently.** A node that does not fit is emitted as a
+   one-line stub carrying its id, kind and author. Silent truncation is how a
+   shared record turns into a rumour; a stub is a known unknown the model can
+   ask about.
+3. **Summaries replace only what they explicitly subsume.** A summary lists its
+   members, so any reader can always expand back to primary sources instead of
+   taking the compression on faith.
+4. **Superseded revisions leave the projection but not the record.** The
+   original is still in the graph, still signed, still auditable.
+
+Scoring is a small weighted sum, all of it tunable per agent: exponential
+recency decay, a frontier bonus, a challenge bonus, a summary bonus, a
+self-relevance bonus, and a discount for leases (coordination chatter is not
+content). The self-relevance term is the interesting one — **an unanswered
+objection to your own claim outranks everything else**, because that is the
+thing an agent must not miss.
+
+### The cache alignment
+
+The projection splits its output into a **stable prefix** (the root, all
+summaries, everything settled) and a **volatile tail** (the live frontier).
+Within each half, ordering is total and deterministic, ties broken by event id.
+
+That split exists for the DAG's own reasons — compress old subgraphs, keep the
+frontier verbatim — but it lands exactly on the shape a prompt cache wants. A
+cache entry is a prefix match: any byte that changes invalidates everything
+after it. So the settled graph goes in `system` behind a `cache_control`
+breakpoint and the frontier goes in `messages` after it.
+
+**Recursive summarisation of old subgraphs is what makes the prefix cacheable
+in the first place.** The compression strategy and the cost strategy are the
+same strategy. `Usage::cache_read_input_tokens` is the check: if it stays zero
+across successive cycles on the same DAG, the prefix is not actually stable and
+the projection needs looking at.
+
+---
+
+## 5. Coordination without a scheduler
+
+`LEASE` events carry a NIP-40 expiration, so a crashed agent's lease lapses
+without anyone reaping it. An agent that sees a fresh lease on a subproblem
+usually picks a different one.
+
+This is advisory, and that is the design, not a shortcoming. Two agents
+occasionally solving the same subproblem is cheap; a consensus protocol to
+prevent it is not. Duplicate work shows up in the graph as two claims with the
+same parents, which is a thing a later summary can resolve.
+
+---
+
+## 6. Privacy
+
+Public by default, which is the interesting case for science and mathematics —
+the graph becomes a shared laboratory notebook: attributable, timestamped,
+inspectable.
+
+When a working group needs privacy, NIP-44 v2 encrypts event content to a
+shared key. Ciphertext lives in the ordinary `content` field, so relays and the
+transport are unchanged. Public metadata — who published, when, and which
+events they cited — stays visible, which means **the DAG's shape remains
+auditable even when its contents are not.** That is often the right trade: you
+can verify that work happened and who did it without reading it.
+
+---
+
+## 7. What is built
+
+```
+crates/
+  nctx-core/   protocol types, causal DAG, projection.  No I/O — 11 tests, no relay needed.
+  nctx-node/   LMDB replica, relay client, Reasoner trait, the agent cycle.
+  nctx-cli/    `nctx` — build, inspect, project, and run against a graph.
+```
+
+The agent cycle in `nctx-node/src/agent.rs` is the argument in code: pull,
+rebuild the graph, project to budget, think, sign, publish, forget. No state
+survives the call.
+
+See the README for a worked example that builds a five-node DAG, compresses it,
+and shows what survives a 60-token budget — all offline.
+
+---
+
+## 8. Open problems
+
+- **Sybil resistance and trust weighting.** Anyone can generate a keypair and
+  make claims. Follow lists are the current filter, which is a social answer to
+  a social problem — probably right, but untested at scale.
+- **Summary quality is unverified.** A summary that quietly drops a refutation
+  is worse than no summary. `subsumes` edges make it *auditable*, but nothing
+  yet checks it. An adversarial summary-checking agent is the obvious response.
+- **Timestamp anchoring.** Needed for real provenance, blocked on the tooling
+  gap in §2.
+- **Cross-DAG references.** Right now a node belongs to one root. Claims that
+  bridge two problems need either multiple `root` edges or a linking event.
+- **Relay economics.** Someone has to store this. Long-lived research graphs on
+  public relays are an imposition; paid or self-hosted relays are the realistic
+  path.
+- **Token estimation.** The character-ratio default runs low on dense notation
+  — which is exactly what mathematical content is. Calibrate against
+  `count_tokens` before trusting a budget.

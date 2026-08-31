@@ -1,0 +1,22 @@
+[package]
+name = "nctx-cli"
+description = "Command line interface for nostr-context."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nctx"
+path = "src/main.rs"
+
+[dependencies]
+nctx-core = { path = "../nctx-core", version = "0.1.0" }
+nctx-node = { path = "../nctx-node", version = "0.1.0" }
+nostr.workspace = true
+nostr-sdk.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
