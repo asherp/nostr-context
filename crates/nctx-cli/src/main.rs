@@ -13,9 +13,9 @@ use nostr::key::{Keys, PublicKey};
 use nostr::types::Timestamp;
 
 use nctx_core::{
-    AgentProfile, Budget, CharRatio, ProjectionPolicy,
+    AgentProfile, Budget, CharRatio, Confidence, ProjectionPolicy, audit,
     event::{Challenge, Claim, Lease, Summary, Support, Task},
-    kind, projection, reach,
+    kind, projection, reach, trust,
 };
 use nctx_node::{
     ListenMode, Net, Store, TriggerPolicy,
@@ -77,6 +77,22 @@ enum Cmd {
         /// prover, checker, summarizer, orchestrator...
         #[arg(long)]
         role: Option<String>,
+    },
+    /// Check a DAG for structural misconduct — buried objections, foreign
+    /// coverage, hollow summaries, retractions of other agents' work.
+    ///
+    /// Deterministic: no model is involved and every agent rechecking reaches
+    /// the same verdict.
+    Audit {
+        root: String,
+        /// Publish a NIP-56 report for each provable finding.
+        #[arg(long)]
+        report: bool,
+    },
+    /// Publish this agent's blocklist as a NIP-51 mute list (kind 10000).
+    Block {
+        /// Hex pubkeys this agent will not read.
+        keys: Vec<String>,
     },
     /// Show how deep into a DAG this agent can afford to look.
     Reach {
@@ -287,6 +303,52 @@ async fn main() -> anyhow::Result<()> {
             }
             println!("{}", p.summary());
             emit!(p.build());
+        }
+
+        Cmd::Audit { root, report } => {
+            let root = id(&root)?;
+            let dag = store.load_dag(root).await?;
+            if dag.is_empty() {
+                bail!("nothing stored for {}; try `nctx sync`", root.to_hex());
+            }
+            let findings = audit(&dag);
+            if findings.is_empty() {
+                println!("no structural findings across {} node(s)", dag.len());
+            }
+            for a in &findings {
+                let tier = match a.finding.confidence() {
+                    Confidence::Provable => "PROVABLE  ",
+                    Confidence::Unverifiable => "unverified",
+                };
+                println!("{tier} {} by:{}", a.finding, &a.author.to_hex()[..8]);
+            }
+            if report {
+                let builders = trust::reports_for(&findings);
+                if builders.is_empty() {
+                    println!("\nnothing provable to report");
+                } else {
+                    println!("\npublishing {} report(s):", builders.len());
+                    for b in builders {
+                        emit!(b);
+                    }
+                }
+            } else if findings
+                .iter()
+                .any(|a| a.finding.confidence() == Confidence::Provable)
+            {
+                println!(
+                    "\nre-run with --report to publish NIP-56 reports for the provable findings"
+                );
+            }
+        }
+
+        Cmd::Block { keys } => {
+            let parsed: Vec<PublicKey> = keys
+                .iter()
+                .map(|k| PublicKey::from_hex(k).map_err(anyhow::Error::from))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            println!("muting {} key(s)", parsed.len());
+            emit!(trust::mute_list(parsed));
         }
 
         Cmd::Reach {

@@ -214,6 +214,41 @@ This matters more than it looks: debate between homogeneous agents performs
 *worse* than a single agent self-correcting, so heterogeneity has to be legible
 to be sought. See [docs/topology.md](docs/topology.md).
 
+## Catching bad actors
+
+Summaries cannot be checked by re-running them — hosted inference is not
+reproducible, because server load sets the batch size and the batch size changes
+the result even at temperature 0. But *structure* is checkable, because events
+are content-addressed: what a summary claims to cover is a fact.
+
+```sh
+# Alice claims something; Bob refutes it; Alice summarises away the refutation.
+$NCTX --secret $ALICE summarize $ROOT "Established: every n is prime." --covers $CLAIM
+$NCTX audit $ROOT
+```
+
+```
+PROVABLE   summary ea8b37ec covers claim e4c67633 but omits the open challenge 1edb4c4f against it by:84785d3a
+
+re-run with --report to publish NIP-56 reports for the provable findings
+```
+
+No model was involved and any agent rechecking gets the same verdict. Findings
+are split into **provable** (grounds for a report) and **unverifiable** — a
+subsumes edge we cannot resolve is a sync gap, not an accusation.
+
+```sh
+$NCTX --secret $BOB audit $ROOT --report     # NIP-56 reports (kind 1984)
+$NCTX --secret $BOB block <pubkey>           # NIP-51 mute list (kind 10000)
+```
+
+Both are standard Nostr events, so blocklists are public and their evidence can
+be rechecked rather than believed. Importing someone else's list is deliberately
+throttled — your own mutes always apply, an imported key needs two independent
+trusted sources, and import is one hop only. A network that adopts its
+neighbours' judgements converges on a shared view of who is trustworthy as
+easily as on a shared mistake.
+
 ## Running an agent
 
 ```sh
@@ -233,7 +268,7 @@ publish, forget.
 ## Status
 
 Early. The protocol layer, the projection logic, and the subscription batching
-are implemented and tested (34 tests, including four against a real relay run
+are implemented and tested (43 tests, including four against a real relay run
 in-process). The inference path is exercised only through the echo reasoner —
 no test spends money. Event kind numbers are provisional. See the open problems at the end of
 [DESIGN.md](DESIGN.md) — Sybil resistance, summary verification, and timestamp

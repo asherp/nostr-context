@@ -61,6 +61,17 @@ pub fn edges(event: &Event) -> Vec<(EdgeKind, EventId)> {
     out
 }
 
+/// The `root` edge of an already-parsed node.
+pub fn root_of_node(node: &Node) -> Option<EventId> {
+    if node.kind == KIND_TASK {
+        return Some(node.id);
+    }
+    node.edges
+        .iter()
+        .find(|(e, _)| *e == EdgeKind::Root)
+        .map(|(_, id)| *id)
+}
+
 /// The `root` edge, i.e. which task DAG this event belongs to.
 pub fn root_of(event: &Event) -> Option<EventId> {
     if event.kind == KIND_TASK {
