@@ -9,8 +9,10 @@ pub mod agent;
 pub mod net;
 pub mod reasoner;
 pub mod store;
+pub mod watch;
 
 pub use agent::{Agent, AgentConfig, Cycle};
 pub use net::Net;
 pub use reasoner::{Contribution, Reasoner, Usage};
 pub use store::Store;
+pub use watch::{Batcher, TriggerPolicy};

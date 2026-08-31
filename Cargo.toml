@@ -18,6 +18,9 @@ nostr-sdk = "0.45"
 # Local event store. LMDB keeps the whole DAG on disk and is queryable with
 # the same Filter type used against relays.
 nostr-lmdb = "0.45"
+# NIP-65 outbox routing: discovers where followed agents actually write, so a
+# follow-based subscription is not limited to relays we happened to configure.
+nostr-gossip-memory = "0.45"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -27,5 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "tim
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots", "http2", "charset", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "webpki-roots", "http2", "charset", "stream"] }
 futures-util = "0.3"
+# Pinned to the same provider nostr-sdk selects, so exactly one is present
+# and the process-level default is unambiguous.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }

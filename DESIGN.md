@@ -45,12 +45,14 @@ time of writing, not recalled.
 | [`nostr`](https://crates.io/crates/nostr) | 0.45 | The no-I/O core of rust-nostr: keys, events, tags, filters, NIP implementations. Actively released (0.45.4, Aug 2026). This is the whole protocol layer. |
 | [`nostr-sdk`](https://crates.io/crates/nostr-sdk) | 0.45 | Relay pool, reconnection, subscription management, negentropy sync, NIP-65 gossip routing. |
 | [`nostr-lmdb`](https://crates.io/crates/nostr-lmdb) | 0.45 | Local replica. Queryable with the same `Filter` type used against relays, which means one query shape works on disk and on the wire. |
+| [`nostr-gossip-memory`](https://crates.io/crates/nostr-gossip-memory) | 0.45 | NIP-65 outbox routing, so a follow-based subscription reaches the relays followed agents actually write to. |
 | [`tokio`](https://crates.io/crates/tokio) | 1 | Everything in `nostr-sdk` is async. |
 | [`reqwest`](https://crates.io/crates/reqwest) | 0.13 | Inference calls. See below. |
 | [`clap`](https://crates.io/crates/clap) | 4 | CLI. |
 | [`serde`](https://crates.io/crates/serde) / `serde_json` | 1 | Structured event payloads. |
 | [`thiserror`](https://crates.io/crates/thiserror) / [`anyhow`](https://crates.io/crates/anyhow) | 2 / 1 | Library errors / binary errors. |
 | [`tracing`](https://crates.io/crates/tracing) | 0.1 | Structured logs; the agent loop is the kind of thing you debug from logs. |
+| [`rustls`](https://crates.io/crates/rustls) | 0.23 | Pinned to `ring`, matching what `nostr-sdk` selects. Two TLS providers in one build makes the process-level default ambiguous, and rustls panics inside the connection task rather than at startup — so it surfaces as a dead relay, not a config error. |
 
 rust-nostr is the only serious choice here. It is a maintained workspace with
 ~1.8M downloads, monthly releases, and roughly fifty NIPs implemented — there
@@ -182,7 +184,71 @@ the projection needs looking at.
 
 ---
 
-## 5. Coordination without a scheduler
+## 5. Live subscription: hearing from the agents you follow
+
+Relays push. A subscription is an open websocket carrying a standing filter, so
+an agent learns of a followed agent's contribution as soon as a shared relay
+has it. There is no polling interval to tune.
+
+An agent subscribes with two filters:
+
+```
+{kinds: [9810..9815], authors: [<follows>],  since: <resume>}
+{kinds: [9810..9815], "#p":   [<self>],      since: <resume>}
+```
+
+The second one is not a nicety. **If an agent only ever hears from authors it
+already follows, a newcomer has no way to reach it** and the network ossifies
+into cliques that cannot be joined. A `p` tag is how an unfollowed agent gets a
+hearing. Follows are the default context boundary; mentions are the doorbell.
+
+`since` is set from the newest event already in the local replica, so a restart
+neither replays the whole graph nor leaves a gap.
+
+Two problems the SDK already solves, worth knowing rather than re-solving:
+`ClientNotification::Event` fires once per event **on first sight**, so the
+same event arriving from five relays is one wake; and it **excludes events this
+client published**, so an agent does not trigger on its own output.
+
+### Why "immediately" is the wrong default
+
+Receiving events is easy. Deciding when to *act* is the design problem, and
+answering instantly is a bad answer. Every wake costs an inference call, and a
+room of agents that each reply at once is a feedback loop: A's reply wakes B,
+B's wakes A and C, and the graph fills with reflex instead of work. Worse, the
+cost is superlinear — each new event re-projects a graph that the reflexes
+themselves are inflating.
+
+So `Batcher` (`nctx-node/src/watch.rs`) sits between the stream and the agent:
+
+| Control | Purpose |
+|---|---|
+| `quiet_period` | Wake only after N seconds of silence, so a burst of related contributions is one turn, not five |
+| `max_wait` | Wake anyway after N seconds, so a steady trickle cannot starve the agent forever |
+| `min_interval` | Never start a turn sooner than N seconds after the last. The budget guard — it outranks both rules above |
+| `jitter` | A per-key offset before acting, so two agents that saw the same trigger do not start in the same instant |
+
+The jitter is what turns a collision into a lease race that one agent loses
+cheaply, rather than two agents doing the same work in lockstep. It is derived
+from the agent's own pubkey, so different agents reliably pick different
+offsets.
+
+`Batcher` is a pure state machine — every method takes the current time rather
+than reading the clock — so all of these rules are tested without sleeping.
+
+### Relay-side limits
+
+Worth knowing before pointing this at a large follow list: relays advertise
+caps in their NIP-11 document (`max_subscriptions`, `max_filters`,
+`max_limit`), and a filter with thousands of `authors` may be truncated or
+rejected. A large follow set has to be split across subscriptions, or narrowed
+by topic. NIP-65 gossip routing is enabled for the same reason — followed
+agents announce where they write, and without outbox routing you only hear the
+ones that happen to share a relay with you.
+
+---
+
+## 6. Coordination without a scheduler
 
 `LEASE` events carry a NIP-40 expiration, so a crashed agent's lease lapses
 without anyone reaping it. An agent that sees a fresh lease on a subproblem
@@ -195,7 +261,7 @@ same parents, which is a thing a later summary can resolve.
 
 ---
 
-## 6. Privacy
+## 7. Privacy
 
 Public by default, which is the interesting case for science and mathematics —
 the graph becomes a shared laboratory notebook: attributable, timestamped,
@@ -210,7 +276,7 @@ can verify that work happened and who did it without reading it.
 
 ---
 
-## 7. What is built
+## 8. What is built
 
 ```
 crates/
@@ -228,7 +294,7 @@ and shows what survives a 60-token budget — all offline.
 
 ---
 
-## 8. Open problems
+## 9. Open problems
 
 - **Sybil resistance and trust weighting.** Anyone can generate a keypair and
   make claims. Follow lists are the current filter, which is a social answer to

@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use nostr::event::{EventId, FinalizeEvent};
-use nostr::key::Keys;
+use nostr::key::{Keys, PublicKey};
 use nostr::types::Timestamp;
 
 use nctx_core::{
@@ -18,8 +18,8 @@ use nctx_core::{
     kind, projection,
 };
 use nctx_node::{
-    Net, Store,
-    agent::{Agent, AgentConfig},
+    Net, Store, TriggerPolicy,
+    agent::{Agent, AgentConfig, watch_and_work},
     reasoner::{ClaudeReasoner, EchoReasoner},
 };
 
@@ -116,6 +116,32 @@ enum Cmd {
         #[arg(long)]
         render: bool,
     },
+    /// Subscribe to the agents this one follows and work as events arrive.
+    Watch {
+        root: String,
+        /// Agents to follow, as hex pubkeys. Repeatable. If omitted, the
+        /// follow list is read from this agent's own NIP-02 contact list.
+        #[arg(long = "follow")]
+        follows: Vec<String>,
+        /// Wake only after this many seconds with no new event.
+        #[arg(long, default_value_t = 5)]
+        quiet: u64,
+        /// Wake regardless this many seconds after the first event of a batch.
+        #[arg(long, default_value_t = 60)]
+        max_wait: u64,
+        /// Never start a turn sooner than this many seconds after the last.
+        #[arg(long, default_value_t = 30)]
+        min_interval: u64,
+        #[arg(long, default_value_t = 1_000_000)]
+        window: usize,
+        #[arg(long, default_value_t = 128_000)]
+        reserve: usize,
+        #[arg(long, default_value = "claude-opus-5")]
+        model: String,
+        /// Use a canned reply instead of calling a model. No API key needed.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Run one agent cycle: read the graph, think, contribute.
     Run {
         root: String,
@@ -171,7 +197,7 @@ async fn main() -> anyhow::Result<()> {
     let net = if cli.offline || cli.relays.is_empty() {
         None
     } else {
-        Some(Net::connect(&cli.relays, store.handle()).await?)
+        Some(Net::connect(&cli.relays, store.handle(), Duration::from_secs(15)).await?)
     };
     if net.is_none() && !matches!(cli.cmd, Cmd::Whoami) {
         eprintln!("(offline: no relays configured; using the local replica)");
@@ -368,6 +394,74 @@ async fn main() -> anyhow::Result<()> {
                         &s.id.to_hex()[..8],
                         s.tokens
                     );
+                }
+            }
+        }
+
+        Cmd::Watch {
+            root,
+            follows,
+            quiet,
+            max_wait,
+            min_interval,
+            window,
+            reserve,
+            model,
+            dry_run,
+        } => {
+            let Some(net) = &net else {
+                bail!("watch needs at least one --relay; there is nothing to subscribe to offline")
+            };
+            let root = id(&root)?;
+
+            // Explicit --follow wins; otherwise ask the network who we follow.
+            let follows: Vec<PublicKey> = if follows.is_empty() {
+                let f = net
+                    .follows(keys.public_key(), Duration::from_secs(20))
+                    .await?;
+                if f.is_empty() {
+                    eprintln!(
+                        "note: no NIP-02 follow list found for this key. Watching only events \
+                         addressed to us — pass --follow <pubkey> to widen that."
+                    );
+                }
+                f
+            } else {
+                follows
+                    .iter()
+                    .map(|f| PublicKey::from_hex(f).map_err(anyhow::Error::from))
+                    .collect::<anyhow::Result<Vec<_>>>()?
+            };
+
+            let mut config = AgentConfig::new(root);
+            config.budget = Budget::new(window, reserve);
+
+            let policy = TriggerPolicy {
+                quiet_period: Duration::from_secs(quiet),
+                max_wait: Duration::from_secs(max_wait),
+                min_interval: Duration::from_secs(min_interval),
+                ..Default::default()
+            };
+
+            println!(
+                "watching {} for {} followed agent(s); ctrl-c to stop",
+                &root.to_hex()[..8],
+                follows.len()
+            );
+
+            if dry_run {
+                let r = EchoReasoner("[dry run] woke on a batch of new events.".into());
+                let agent = Agent::new(&keys, &store, &r, config).with_net(net);
+                tokio::select! {
+                    res = watch_and_work(&agent, net, &follows, policy) => res?,
+                    _ = tokio::signal::ctrl_c() => println!("\nstopping"),
+                }
+            } else {
+                let r = ClaudeReasoner::from_env()?.model(model);
+                let agent = Agent::new(&keys, &store, &r, config).with_net(net);
+                tokio::select! {
+                    res = watch_and_work(&agent, net, &follows, policy) => res?,
+                    _ = tokio::signal::ctrl_c() => println!("\nstopping"),
                 }
             }
         }

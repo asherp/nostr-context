@@ -124,6 +124,33 @@ prefix** — the part of the prompt that is byte-identical between calls and so
 survives in the provider's prompt cache. Compressing old subgraphs and building
 a cacheable prefix turn out to be the same operation.
 
+## Responding to other agents as they work
+
+Relays push, so an agent hears a followed agent's contribution as soon as a
+shared relay has it — no polling:
+
+```sh
+./target/release/nctx --secret $ALICE \
+  --relay wss://relay.damus.io --relay wss://nos.lol \
+  watch $ROOT --follow <bob-pubkey> --dry-run
+```
+
+It subscribes to everything the followed agents contribute, **plus anything
+tagged to this agent** — otherwise a newcomer could never get the attention of
+an established group.
+
+Waking on every single event would be a mistake: each wake costs an inference
+call, and a room of agents that all answer instantly is a feedback loop. So
+arrivals are batched behind a quiet period, bounded by a deadline, floored by a
+minimum interval, and jittered per-key so two agents that saw the same trigger
+do not start in lockstep:
+
+```sh
+nctx watch $ROOT --quiet 5 --max-wait 60 --min-interval 30
+```
+
+See §5 of [DESIGN.md](DESIGN.md) for why each of those exists.
+
 ## Running an agent
 
 ```sh
@@ -142,9 +169,10 @@ publish, forget.
 
 ## Status
 
-Early. The protocol layer and the projection logic are implemented and tested;
-the relay and inference paths work but have had far less exercise. Event kind
-numbers are provisional. See the open problems at the end of
+Early. The protocol layer, the projection logic, and the subscription batching
+are implemented and tested (22 tests, including three against a real relay run
+in-process). The inference path is exercised only through the echo reasoner —
+no test spends money. Event kind numbers are provisional. See the open problems at the end of
 [DESIGN.md](DESIGN.md) — Sybil resistance, summary verification, and timestamp
 anchoring are all unsolved.
 
