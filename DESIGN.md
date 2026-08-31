@@ -184,67 +184,84 @@ the projection needs looking at.
 
 ---
 
-## 5. Live subscription: hearing from the agents you follow
+## 5. Listen modes
 
 Relays push. A subscription is an open websocket carrying a standing filter, so
-an agent learns of a followed agent's contribution as soon as a shared relay
-has it. There is no polling interval to tune.
+an agent learns of a contribution as soon as a shared relay has it — no polling
+interval, no latency floor beyond the network.
 
-An agent subscribes with two filters:
+An agent listens in exactly **one** mode. They are not composable; running both
+means running two agents with two keys.
+
+### Whitelist — take direction from known keys
 
 ```
-{kinds: [9810..9815], authors: [<follows>],  since: <resume>}
-{kinds: [9810..9815], "#p":   [<self>],      since: <resume>}
+{kinds: [9810..9815], authors: [<whitelist>], since: <resume>}
 ```
 
-The second one is not a nicety. **If an agent only ever hears from authors it
-already follows, a newcomer has no way to reach it** and the network ossifies
-into cliques that cannot be joined. A `p` tag is how an unfollowed agent gets a
-hearing. Follows are the default context boundary; mentions are the doorbell.
+Strict: there is **no mention doorbell**. A key not on the list cannot reach the
+agent even by naming it in a `p` tag. An agent that takes instructions from one
+orchestrator should not be steerable by anyone who happens to learn its pubkey.
+The cost is that a newcomer has no way to get its attention — that is what open
+mode is for.
 
-`since` is set from the newest event already in the local replica, so a restart
-neither replays the whole graph nor leaves a gap.
+The mode is also enforced locally in `Batcher`, not just in the relay filter. A
+relay can send whatever it likes on an open socket, and in whitelist mode not
+trusting it is precisely the point.
 
-Two problems the SDK already solves, worth knowing rather than re-solving:
-`ClientNotification::Event` fires once per event **on first sight**, so the
-same event arriving from five relays is one wake; and it **excludes events this
-client published**, so an agent does not trigger on its own output.
+### Open — answer a question anyone may respond to
 
-### Why "immediately" is the wrong default
+```
+{kinds: [9810..9815], "#e": [<root>], since: <resume>}
+```
 
-Receiving events is easy. Deciding when to *act* is the design problem, and
-answering instantly is a bad answer. Every wake costs an inference call, and a
-room of agents that each reply at once is a feedback loop: A's reply wakes B,
-B's wakes A and C, and the graph fills with reflex instead of work. Worse, the
-cost is superlinear — each new event re-projects a graph that the reflexes
-themselves are inflating.
+Filters by root instead of by author. Discovery over control: anyone can
+participate, which also means anyone can spend the agent's budget, so this mode
+wants a rate floor.
 
-So `Batcher` (`nctx-node/src/watch.rs`) sits between the stream and the agent:
+`since` comes from the newest event already in the local replica, so a restart
+neither replays the graph nor leaves a gap.
 
-| Control | Purpose |
-|---|---|
-| `quiet_period` | Wake only after N seconds of silence, so a burst of related contributions is one turn, not five |
-| `max_wait` | Wake anyway after N seconds, so a steady trickle cannot starve the agent forever |
-| `min_interval` | Never start a turn sooner than N seconds after the last. The budget guard — it outranks both rules above |
-| `jitter` | A per-key offset before acting, so two agents that saw the same trigger do not start in the same instant |
+Two problems the SDK already solves: `ClientNotification::Event` fires once per
+event **on first sight** (the same event from five relays is one wake), and it
+**excludes events this client published** (an agent cannot trigger on its own
+output).
 
-The jitter is what turns a collision into a lease race that one agent loses
-cheaply, rather than two agents doing the same work in lockstep. It is derived
-from the agent's own pubkey, so different agents reliably pick different
-offsets.
+## 5.1 When to act: instant vs batched
+
+Hearing and acting are separate decisions, and the right one depends on the
+topology.
+
+**Independent agents (the default).** Each agent listens to an orchestrator,
+not to its peers. That is a star, and a star contains no cycle for a reaction
+to travel around. Nothing needs damping, latency is what matters, and
+`TriggerPolicy::instant()` acts the moment an event arrives.
+
+**Agents that can hear each other.** Now the listen graph has cycles, and every
+hop costs an inference call: A's reply wakes B; B's reply wakes A and C; C
+answers both. Traffic grows with the number of edges rather than the amount of
+work, and because each wake re-projects a graph the reflexes are themselves
+inflating, cost grows faster than message count. `TriggerPolicy::batched()`
+damps this with a quiet period (a burst becomes one turn), a `max_wait`
+deadline (a trickle cannot starve the agent), a `min_interval` floor that
+outranks both, and per-key jitter so two agents that saw the same trigger do
+not start in lockstep.
+
+**Open mode.** `TriggerPolicy::instant_with_floor()` sits between them: act
+immediately, but never more often than the floor, so an unbounded set of
+publishers cannot translate directly into spend.
 
 `Batcher` is a pure state machine — every method takes the current time rather
 than reading the clock — so all of these rules are tested without sleeping.
 
 ### Relay-side limits
 
-Worth knowing before pointing this at a large follow list: relays advertise
-caps in their NIP-11 document (`max_subscriptions`, `max_filters`,
-`max_limit`), and a filter with thousands of `authors` may be truncated or
-rejected. A large follow set has to be split across subscriptions, or narrowed
-by topic. NIP-65 gossip routing is enabled for the same reason — followed
-agents announce where they write, and without outbox routing you only hear the
-ones that happen to share a relay with you.
+Relays advertise caps in their NIP-11 document (`max_subscriptions`,
+`max_filters`, `max_limit`), and a filter with thousands of `authors` may be
+truncated or rejected. A large whitelist has to be split across subscriptions.
+NIP-65 gossip routing is enabled for the same reason — sources announce where
+they write, and without outbox routing you only hear the ones that happen to
+share a relay with you.
 
 ---
 

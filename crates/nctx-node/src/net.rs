@@ -22,6 +22,8 @@ use nostr_sdk::prelude::*;
 
 use nctx_core::kind::{CONTEXT_KINDS, KIND_TASK};
 
+use crate::watch::ListenMode;
+
 /// Select the process-level TLS provider.
 ///
 /// `rustls` refuses to guess when it cannot infer a single provider from
@@ -209,39 +211,44 @@ impl Net {
         Ok(self.client.subscribe(filter).await?.value)
     }
 
-    /// Watch everything the agents we follow contribute, plus anything
-    /// addressed to us.
+    /// Subscribe according to a [`ListenMode`].
     ///
-    /// The second filter is not a nicety. If an agent only ever hears from
-    /// the authors it already follows, a newcomer has no way to reach it and
-    /// the network ossifies into cliques that cannot be joined. A `p` tag is
-    /// how an unfollowed agent gets a hearing.
+    /// The filters differ in kind, not degree:
     ///
-    /// Both filters carry `since`, so a subscription does not replay history
-    /// it already has. Catch-up is a separate concern — pass the timestamp of
-    /// the newest event in the local replica to resume without a gap.
-    pub async fn watch_follows(
+    /// * **Whitelist** filters by `authors` and nothing else. There is no
+    ///   `#p` clause, so a key not on the list cannot reach this agent even
+    ///   by naming it. An agent taking direction from one orchestrator should
+    ///   not be steerable by anyone who learned its pubkey.
+    /// * **Open** filters by root instead of by author, so any participant
+    ///   may answer the question — which is the whole point, and also why it
+    ///   wants a rate floor.
+    ///
+    /// `since` should come from the newest event already in the local
+    /// replica, so a restart neither replays the graph nor leaves a gap.
+    pub async fn watch(
         &self,
-        me: PublicKey,
-        follows: &[PublicKey],
+        mode: &ListenMode,
         since: Timestamp,
     ) -> anyhow::Result<SubscriptionId> {
-        let mut filters = vec![
-            // Addressed to us, from anyone.
-            Filter::new()
-                .kinds(CONTEXT_KINDS.to_vec())
-                .pubkey(me)
-                .since(since),
-        ];
-        if !follows.is_empty() {
-            filters.push(
+        let filter = match mode {
+            ListenMode::Whitelist(keys) => {
+                if keys.is_empty() {
+                    anyhow::bail!(
+                        "whitelist mode with an empty list would subscribe to nothing; \
+                         pass at least one key, or use open mode"
+                    );
+                }
                 Filter::new()
                     .kinds(CONTEXT_KINDS.to_vec())
-                    .authors(follows.iter().copied())
-                    .since(since),
-            );
-        }
-        Ok(self.client.subscribe(filters).await?.value)
+                    .authors(keys.iter().copied())
+                    .since(since)
+            }
+            ListenMode::Open { root } => Filter::new()
+                .kinds(CONTEXT_KINDS.to_vec())
+                .event(*root)
+                .since(since),
+        };
+        Ok(self.client.subscribe(filter).await?.value)
     }
 
     /// The live notification stream. `ClientNotification::Event` fires once

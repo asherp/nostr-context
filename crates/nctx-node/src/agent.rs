@@ -23,7 +23,7 @@ use nostr_sdk::prelude::ClientNotification;
 use crate::net::Net;
 use crate::reasoner::{Contribution, Reasoner};
 use crate::store::Store;
-use crate::watch::{Batcher, TriggerPolicy};
+use crate::watch::{Batcher, ListenMode, TriggerPolicy};
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -213,7 +213,7 @@ impl<'a, R: Reasoner> Agent<'a, R> {
 pub async fn watch_and_work<R: Reasoner>(
     agent: &Agent<'_, R>,
     net: &Net,
-    follows: &[nostr::key::PublicKey],
+    mode: ListenMode,
     policy: TriggerPolicy,
 ) -> anyhow::Result<()> {
     use futures_util::StreamExt;
@@ -223,10 +223,10 @@ pub async fn watch_and_work<R: Reasoner>(
     // replays the whole graph nor silently skips what landed while we were
     // down.
     let since = agent.newest_seen().await?.unwrap_or_else(Timestamp::now);
-    let sub = net.watch_follows(me, follows, since).await?;
-    tracing::info!(%sub, follows = follows.len(), "watching");
+    let sub = net.watch(&mode, since).await?;
+    tracing::info!(%sub, mode = %mode.describe(), "watching");
 
-    let mut batcher = Batcher::new(me, policy);
+    let mut batcher = Batcher::new(me, mode, policy);
     let mut notifications = net.notifications();
 
     loop {

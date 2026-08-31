@@ -18,7 +18,7 @@ use nctx_core::{
     kind, projection,
 };
 use nctx_node::{
-    Net, Store, TriggerPolicy,
+    ListenMode, Net, Store, TriggerPolicy,
     agent::{Agent, AgentConfig, watch_and_work},
     reasoner::{ClaudeReasoner, EchoReasoner},
 };
@@ -116,22 +116,28 @@ enum Cmd {
         #[arg(long)]
         render: bool,
     },
-    /// Subscribe to the agents this one follows and work as events arrive.
+    /// Listen and work as events arrive.
+    ///
+    /// Exactly one listen mode applies. `--from` takes direction only from the
+    /// keys given and admits nobody else, not even by mention. `--open` answers
+    /// a question anyone may contribute to.
     Watch {
         root: String,
-        /// Agents to follow, as hex pubkeys. Repeatable. If omitted, the
-        /// follow list is read from this agent's own NIP-02 contact list.
-        #[arg(long = "follow")]
-        follows: Vec<String>,
-        /// Wake only after this many seconds with no new event.
-        #[arg(long, default_value_t = 5)]
-        quiet: u64,
-        /// Wake regardless this many seconds after the first event of a batch.
-        #[arg(long, default_value_t = 60)]
-        max_wait: u64,
-        /// Never start a turn sooner than this many seconds after the last.
-        #[arg(long, default_value_t = 30)]
-        min_interval: u64,
+        /// Whitelist mode: take direction only from these hex pubkeys.
+        /// Repeatable. Nothing from any other key is admitted.
+        #[arg(long = "from", group = "mode")]
+        from: Vec<String>,
+        /// Open mode: accept contributions from anyone on this root.
+        #[arg(long, group = "mode")]
+        open: bool,
+        /// Damp reactions before acting. Use when agents can hear each other,
+        /// or in open mode. Default is to act the moment an event arrives.
+        #[arg(long)]
+        batched: bool,
+        /// Act immediately, but never more often than this many seconds.
+        /// A rate floor without the other damping.
+        #[arg(long)]
+        min_interval: Option<u64>,
         #[arg(long, default_value_t = 1_000_000)]
         window: usize,
         #[arg(long, default_value_t = 128_000)]
@@ -400,9 +406,9 @@ async fn main() -> anyhow::Result<()> {
 
         Cmd::Watch {
             root,
-            follows,
-            quiet,
-            max_wait,
+            from,
+            open,
+            batched,
             min_interval,
             window,
             reserve,
@@ -414,53 +420,48 @@ async fn main() -> anyhow::Result<()> {
             };
             let root = id(&root)?;
 
-            // Explicit --follow wins; otherwise ask the network who we follow.
-            let follows: Vec<PublicKey> = if follows.is_empty() {
-                let f = net
-                    .follows(keys.public_key(), Duration::from_secs(20))
-                    .await?;
-                if f.is_empty() {
-                    eprintln!(
-                        "note: no NIP-02 follow list found for this key. Watching only events \
-                         addressed to us — pass --follow <pubkey> to widen that."
-                    );
-                }
-                f
+            let mode = if open {
+                ListenMode::Open { root }
+            } else if !from.is_empty() {
+                ListenMode::Whitelist(
+                    from.iter()
+                        .map(|f| PublicKey::from_hex(f).map_err(anyhow::Error::from))
+                        .collect::<anyhow::Result<Vec<_>>>()?,
+                )
             } else {
-                follows
-                    .iter()
-                    .map(|f| PublicKey::from_hex(f).map_err(anyhow::Error::from))
-                    .collect::<anyhow::Result<Vec<_>>>()?
+                bail!(
+                    "choose a listen mode: --from <pubkey> to take direction from specific \
+                     keys, or --open to answer anyone on this root"
+                )
             };
 
             let mut config = AgentConfig::new(root);
             config.budget = Budget::new(window, reserve);
 
-            let policy = TriggerPolicy {
-                quiet_period: Duration::from_secs(quiet),
-                max_wait: Duration::from_secs(max_wait),
-                min_interval: Duration::from_secs(min_interval),
-                ..Default::default()
+            let policy = match (batched, min_interval) {
+                (true, _) => TriggerPolicy::batched(),
+                (false, Some(secs)) => TriggerPolicy::instant_with_floor(Duration::from_secs(secs)),
+                (false, None) => TriggerPolicy::instant(),
             };
 
             println!(
-                "watching {} for {} followed agent(s); ctrl-c to stop",
+                "watching {} — {}; ctrl-c to stop",
                 &root.to_hex()[..8],
-                follows.len()
+                mode.describe()
             );
 
             if dry_run {
                 let r = EchoReasoner("[dry run] woke on a batch of new events.".into());
                 let agent = Agent::new(&keys, &store, &r, config).with_net(net);
                 tokio::select! {
-                    res = watch_and_work(&agent, net, &follows, policy) => res?,
+                    res = watch_and_work(&agent, net, mode, policy) => res?,
                     _ = tokio::signal::ctrl_c() => println!("\nstopping"),
                 }
             } else {
                 let r = ClaudeReasoner::from_env()?.model(model);
                 let agent = Agent::new(&keys, &store, &r, config).with_net(net);
                 tokio::select! {
-                    res = watch_and_work(&agent, net, &follows, policy) => res?,
+                    res = watch_and_work(&agent, net, mode, policy) => res?,
                     _ = tokio::signal::ctrl_c() => println!("\nstopping"),
                 }
             }

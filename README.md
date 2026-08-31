@@ -124,32 +124,47 @@ prefix** — the part of the prompt that is byte-identical between calls and so
 survives in the provider's prompt cache. Compressing old subgraphs and building
 a cacheable prefix turn out to be the same operation.
 
-## Responding to other agents as they work
+## Listening
 
-Relays push, so an agent hears a followed agent's contribution as soon as a
-shared relay has it — no polling:
+An agent listens in exactly one mode.
+
+**Whitelist** — take direction only from the given keys, and nobody else:
 
 ```sh
-./target/release/nctx --secret $ALICE \
+./target/release/nctx --secret $AGENT \
   --relay wss://relay.damus.io --relay wss://nos.lol \
-  watch $ROOT --follow <bob-pubkey> --dry-run
+  watch $ROOT --from <orchestrator-pubkey> --dry-run
 ```
 
-It subscribes to everything the followed agents contribute, **plus anything
-tagged to this agent** — otherwise a newcomer could never get the attention of
-an established group.
+Strict: a key not on the list cannot reach this agent, *even by naming it in a
+`p` tag*. An agent taking instructions from one orchestrator should not be
+steerable by anyone who learned its pubkey. There is a test that a stranger's
+direct mention does not get through while the orchestrator's instruction does.
 
-Waking on every single event would be a mistake: each wake costs an inference
-call, and a room of agents that all answer instantly is a feedback loop. So
-arrivals are batched behind a quiet period, bounded by a deadline, floored by a
-minimum interval, and jittered per-key so two agents that saw the same trigger
-do not start in lockstep:
+**Open** — answer a question anyone may respond to:
 
 ```sh
-nctx watch $ROOT --quiet 5 --max-wait 60 --min-interval 30
+./target/release/nctx --secret $AGENT --relay wss://relay.damus.io \
+  watch $ROOT --open --min-interval 30
 ```
 
-See §5 of [DESIGN.md](DESIGN.md) for why each of those exists.
+Filters by root rather than by author, so any participant can contribute.
+Anyone can also spend your budget, hence the floor.
+
+### When the agent acts
+
+Default is **instant** — the event arrives, the turn starts. That is right when
+agents are independent (each listens to an orchestrator, not to its peers),
+because a star topology has no cycle for a reaction to travel around.
+
+`--batched` damps reactions instead, for when agents can hear each other:
+
+```sh
+nctx watch $ROOT --from <pubkey> --batched
+```
+
+See §5.1 of [DESIGN.md](DESIGN.md) for why that matters once the listen graph
+has cycles.
 
 ## Running an agent
 
@@ -170,7 +185,7 @@ publish, forget.
 ## Status
 
 Early. The protocol layer, the projection logic, and the subscription batching
-are implemented and tested (22 tests, including three against a real relay run
+are implemented and tested (27 tests, including four against a real relay run
 in-process). The inference path is exercised only through the echo reasoner —
 no test spends money. Event kind numbers are provisional. See the open problems at the end of
 [DESIGN.md](DESIGN.md) — Sybil resistance, summary verification, and timestamp
