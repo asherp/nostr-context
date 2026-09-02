@@ -1,0 +1,30 @@
+[package]
+name = "nctx-node"
+description = "Relay I/O, local graph storage, and the agent loop for nostr-context."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nctx-core = { path = "../nctx-core", version = "0.1.0" }
+nostr.workspace = true
+nostr-sdk.workspace = true
+nostr-lmdb.workspace = true
+nostr-gossip-memory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+
+[dev-dependencies]
+# `local-relay` runs a real relay in-process, so the subscription path can be
+# tested against actual websocket delivery rather than a mock.
+nostr-sdk = { workspace = true, features = ["local-relay"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+tempfile = "3"
